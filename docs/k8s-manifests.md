@@ -59,14 +59,16 @@ This is the main orchestrator script. It handles the I/O, manifest manipulation,
 
 ## Testing the Update Script
 
-The suite in `tests/` is end-to-end: each test runs `scripts/update-helm-versions.py` as a subprocess against a
-throwaway `applications/` directory and asserts on the observable result (what was written to disk, what the script
-printed, which HTTP requests it made). Helper functions in `scripts/lib/helm.py` are not unit-tested directly; they
-are covered through the script paths below.
+The suite in `tests/` is end-to-end: each test runs the whole script (`main(argv, session=...)`) against a throwaway
+`applications/` directory and asserts on the observable result — what was written to disk, what the script printed,
+which HTTP requests it made. A few paths that need no network (missing `--dir`, non-Helm manifests, `--help`) run the
+script as a real subprocess so the CLI entry point is covered too. Helper functions in `scripts/lib/helm.py` are not
+unit-tested directly; they are covered through the script paths below.
 
-The only mocked dependency is HTTP. `tests/fakes/requests` shadows the `requests` package on `PYTHONPATH` and
-replays canned responses from a per-test rules list, so the suite never touches the network — any request that no
-canned rule matches fails the test instead of silently succeeding.
+The only mocked dependency is HTTP. `HelmRegistry` takes its transport as a constructor argument, so tests hand it a
+`FakeSession` (`tests/fake_http.py`) that replays canned responses from a per-test rules list. No module shadowing, no
+`PYTHONPATH` games: the real version-selection logic runs against fake HTTP. Any request that no canned rule matches
+fails the test, and the pytest process has `socket.connect` blocked so a missing seam cannot reach the network.
 
 ```bash
 uv sync          # installs pytest (dev dependency group)

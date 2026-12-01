@@ -1,10 +1,11 @@
 """End-to-end tests for scripts/update-helm-versions.py.
 
-Each test drives the real script through its CLI against a throwaway manifests directory
-and asserts the observable outcome: what got written to disk, what the script reported and
-which HTTP requests it made (the only mocked dependency). Individual helpers in
-scripts/lib/helm.py are deliberately not unit-tested; they are covered through the paths
-below.
+Each test runs the whole script — argument parsing, manifest discovery, version lookup, YAML
+round-trip and file writes — against a throwaway manifests directory, and asserts on the
+observable outcome: what got written to disk, what the script reported and which HTTP requests
+it made. The only mocked dependency is the network, injected as the script's HTTP session.
+Individual helpers in scripts/lib/helm.py are deliberately not unit-tested; they are covered
+through the paths below.
 """
 
 import re
@@ -299,7 +300,7 @@ def test_single_source_and_multi_source_applications_both_upgrade(
     assert revision_of((manifests / "pihole.yml").read_text(), "pihole") == "2.39.0"
 
 
-def test_non_application_and_non_helm_manifests_are_ignored(manifests, write_manifest, run_script):
+def test_non_application_and_non_helm_manifests_are_ignored(manifests, write_manifest, run_cli):
     write_manifest(
         "deployment.yml",
         "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
@@ -314,10 +315,10 @@ def test_non_application_and_non_helm_manifests_are_ignored(manifests, write_man
     )
     write_manifest("notes.txt", "not a manifest at all\n")
 
-    result = run_script()
+    proc = run_cli("--dir", str(manifests))
 
-    assert "No Helm charts found to update." in result.stdout
-    assert result.calls == []
+    assert proc.returncode == 0
+    assert "No Helm charts found to update." in proc.stdout
     assert (manifests / "deployment.yml").read_text().endswith("replicas: 1\n")
 
 
@@ -363,12 +364,20 @@ def test_chart_shared_by_two_manifests_is_fetched_once(manifests, write_manifest
     assert revision_of((manifests / "pihole-alias.yml").read_text(), "pihole") == "2.39.0"
 
 
-def test_missing_directory_reports_error(tmp_path, run_script):
-    result = run_script("--dir", str(tmp_path / "does-not-exist"))
+def test_missing_directory_reports_error(tmp_path, run_cli):
+    proc = run_cli("--dir", str(tmp_path / "does-not-exist"))
 
-    assert "does not exist" in result.stderr
-    assert "No Helm charts found to update." in result.stdout
-    assert result.calls == []
+    assert proc.returncode == 0
+    assert "does not exist" in proc.stderr
+    assert "No Helm charts found to update." in proc.stdout
+
+
+def test_cli_exposes_its_options(run_cli):
+    proc = run_cli("--help")
+
+    assert proc.returncode == 0
+    assert "--dry-run" in proc.stdout
+    assert "--dir" in proc.stdout
 
 
 # --------------------------------------------------------------------------------------
