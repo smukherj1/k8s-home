@@ -49,7 +49,10 @@ This is the main orchestrator script. It handles the I/O, manifest manipulation,
     - **Version Selection**: 
         - It uses the `packaging.version` library to parse tags.
         - It automatically filters out pre-releases, alpha, beta, and release candidates to ensure only stable
-          versions are suggested.
-        - Tags are sorted according to SemVer rules to determine the "latest".
-    - **Authentication**: For GitHub Container Registry (`ghcr.io`), it supports using a `GITHUB_BASIC_AUTH`
-      environment variable to handle rate limits or private repositories.
+          versions are suggested. This applies to both `index.yaml` entries and OCI tags — Helm repositories do not
+          order `index.yaml` by SemVer, so the first entry can be a release candidate.
+        - Versions are sorted according to SemVer rules to determine the "latest".
+    - **Authentication**: OCI registries are queried with an anonymous pull token minted from the registry's token
+      endpoint. Setting the optional `GITHUB_BASIC_AUTH` environment variable uses that value as a bearer token
+      instead, which is needed for private or rate-limited registries; if it is rejected, the script falls back to
+      the anonymous token.
