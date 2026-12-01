@@ -6,6 +6,29 @@ from packaging.version import Version, InvalidVersion
 def is_oci(url: str) -> bool:
     return url.startswith("oci://")
 
+def latest_stable(versions: list[tuple[str, str]]) -> str:
+    """Picks the highest stable version from (raw, compare_key) pairs.
+
+    Pre-releases, release candidates and dev builds are skipped: an rc must never be
+    preferred over the newest stable release, and Helm repositories do not order
+    `index.yaml` entries by SemVer (an rc can sit at the top of the list).
+    """
+    stable = []
+    for raw, key in versions:
+        try:
+            parsed = Version(key.lstrip("v"))
+        except InvalidVersion:
+            continue
+        if parsed.is_prerelease or parsed.is_devrelease:
+            continue
+        stable.append((parsed, raw))
+
+    if not stable:
+        raise RuntimeError("no stable versions found")
+
+    stable.sort(reverse=True)
+    return stable[0][1]
+
 def latest_from_http_repo(repo_url: str, chart: str) -> str:
     index_url = repo_url.rstrip("/") + "/index.yaml"
 
@@ -23,8 +46,47 @@ def latest_from_http_repo(repo_url: str, chart: str) -> str:
     if not versions:
         raise RuntimeError(f"no versions found for chart '{chart}'")
 
-    # Helm spec: newest first
-    return versions[0]["version"]
+    return latest_stable([(entry["version"], str(entry["version"])) for entry in versions])
+
+def pull_token(registry: str, repo: str) -> str:
+    """Mints an anonymous pull token for a registry (ghcr.io, public.ecr.aws, ...).
+
+    The Docker Distribution API rejects unauthenticated /v2/<repo>/tags/list requests with
+    401, so a token from the registry token endpoint is required even for public charts.
+    """
+    r = requests.get(
+        f"https://{registry}/token",
+        params={"scope": f"repository:{repo}:pull", "service": registry},
+        timeout=10,
+    )
+    if r.status_code != 200:
+        raise RuntimeError(f"failed to obtain a pull token from {registry} ({r.status_code})")
+
+    body = r.json()
+    token = body.get("token") or body.get("access_token")
+    if not token:
+        raise RuntimeError(f"no token returned by {registry}")
+    return token
+
+def fetch_tags(registry: str, repo: str) -> list[str]:
+    tags_url = f"https://{registry}/v2/{repo}/tags/list"
+    # GITHUB_BASIC_AUTH is optional: when set its value is used as a bearer token (useful for
+    # private repositories), otherwise an anonymous pull token is minted.
+    token = os.getenv("GITHUB_BASIC_AUTH") or None
+
+    for attempt in range(2):
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        r = requests.get(tags_url, timeout=10, headers=headers)
+        if r.status_code in (401, 403) and attempt == 0:
+            token = pull_token(registry, repo)
+            continue
+        if r.status_code == 404:
+            raise RuntimeError(f"OCI repo not found: {repo}")
+        if r.status_code != 200:
+            raise RuntimeError(f"failed to fetch tags from {tags_url} ({r.status_code}): {r.text}")
+        return r.json().get("tags") or []
+
+    raise RuntimeError(f"unauthorized: could not obtain a pull token for {registry}/{repo}")
 
 def latest_from_oci_repo(oci_url: str, chart: str) -> str:
     ref = oci_url.removeprefix("oci://").rstrip("/")
@@ -39,36 +101,11 @@ def latest_from_oci_repo(oci_url: str, chart: str) -> str:
     if not repo.endswith("/" + chart) and repo != chart:
         repo = repo.rstrip("/") + "/" + chart
 
-    tags_url = f"https://{registry}/v2/{repo}/tags/list"
-    headers = {}
-    if registry == "ghcr.io":
-        headers["Authorization"] = "Bearer " + os.getenv("GITHUB_BASIC_AUTH")
-
-    r = requests.get(tags_url, timeout=10, headers=headers)
-    if r.status_code == 404:
-        raise RuntimeError(f"OCI repo not found: {repo}")
-    if r.status_code != 200:
-        raise RuntimeError(f"failed to fetch tags from {tags_url} ({r.status_code}): {r.text}")
-
-    tags = r.json().get("tags", [])
+    tags = fetch_tags(registry, repo)
     if not tags:
         raise RuntimeError("no tags found")
 
-    versions = []
-    for tag in tags:
-        try:
-            v = Version(tag.lstrip("v"))
-            if v.is_prerelease or v.is_devrelease:
-                continue
-            versions.append((v, tag))
-        except InvalidVersion:
-            pass
-
-    if not versions:
-        raise RuntimeError("no semver-compatible tags found")
-
-    versions.sort(reverse=True)
-    return versions[0][1]
+    return latest_stable([(tag, tag) for tag in tags])
 
 def get_latest_version(repo_url: str, chart: str) -> str:
     """Fetches the latest version for a given Helm chart and repo URL."""
