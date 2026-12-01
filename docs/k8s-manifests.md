@@ -56,3 +56,24 @@ This is the main orchestrator script. It handles the I/O, manifest manipulation,
       endpoint. Setting the optional `GITHUB_BASIC_AUTH` environment variable uses that value as a bearer token
       instead, which is needed for private or rate-limited registries; if it is rejected, the script falls back to
       the anonymous token.
+
+## Testing the Update Script
+
+The suite in `tests/` is end-to-end: each test runs `scripts/update-helm-versions.py` as a subprocess against a
+throwaway `applications/` directory and asserts on the observable result (what was written to disk, what the script
+printed, which HTTP requests it made). Helper functions in `scripts/lib/helm.py` are not unit-tested directly; they
+are covered through the script paths below.
+
+The only mocked dependency is HTTP. `tests/fakes/requests` shadows the `requests` package on `PYTHONPATH` and
+replays canned responses from a per-test rules list, so the suite never touches the network — any request that no
+canned rule matches fails the test instead of silently succeeding.
+
+```bash
+uv sync          # installs pytest (dev dependency group)
+uv run pytest
+```
+
+Covered variations: HTTP repository upgrades (including an `index.yaml` that lists a release candidate above the
+newest stable release), OCI registry upgrades with an anonymous pull token, `GITHUB_BASIC_AUTH` accepted and
+rejected, dry runs, already-current charts, charts with only prereleases, a failing chart not blocking the others,
+single-source vs multi-source Applications, duplicate charts across manifests, and unparseable manifests.
