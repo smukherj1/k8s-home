@@ -17,11 +17,14 @@ You can run the update script from the root of the repository:
 
 ```bash
 # Preview changes without applying them
-./scripts/update-helm-versions.py --dry-run
+uv run scripts/update-helm-versions.py --dry-run
 
 # Apply updates to the manifests
-./scripts/update-helm-versions.py
+uv run scripts/update-helm-versions.py
 ```
+
+`uv` resolves the project's dependencies from `pyproject.toml`, so no manual virtualenv is needed. Run
+`uv sync` once first if the environment is empty.
 
 The script will:
 1. Scan all `.yml` files in the `applications/` directory.
