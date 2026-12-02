@@ -11,3 +11,20 @@ dependencies = [
     "requests>=2.32.5",
     "ruamel-yaml>=0.19.1",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4.2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# only test_*.py holds tests; conftest.py and the helper modules (fake_http, helm_manifests)
+# are support code that pytest imports but never collects.
+python_files = ["test_*.py"]
+# the update script does `from lib.helm import ...`, so scripts/ must be importable
+pythonpath = ["scripts"]
+
+[tool.pyright]
+# keep editor imports of the scripts/ tree (and lib.helm) resolving the same way pytest does
+extraPaths = ["scripts"]

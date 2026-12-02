@@ -5,7 +5,7 @@ import subprocess
 from ruamel.yaml import YAML
 from typing import Dict, List, Tuple, Optional, Any
 from pydantic import BaseModel, validate_call, InstanceOf
-from lib.helm import get_latest_version as fetch_chart_latest_version
+from lib.helm import HelmRegistry
 
 class HelmChartSource(BaseModel):
     """Information about a Helm chart source in an ArgoCD manifest."""
@@ -22,10 +22,10 @@ class UpdateManifestTask(BaseModel):
     sources: List[HelmChartSource]
 
 @validate_call
-def get_latest_version(repo_url: str, chart: str) -> Optional[str]:
-    """Fetches the latest version using the helm library."""
+def get_latest_version(registry: InstanceOf[HelmRegistry], repo_url: str, chart: str) -> Optional[str]:
+    """Fetches the latest version of a chart, reporting and swallowing per-chart failures."""
     try:
-        return fetch_chart_latest_version(repo_url, chart)
+        return registry.latest_version(repo_url, chart)
     except Exception as e:
         print(f"Error getting latest version for {chart} at {repo_url}: {e}", file=sys.stderr)
         return None
@@ -110,7 +110,7 @@ def collect_tasks(directory: str, yaml_loader: InstanceOf[YAML]) -> List[UpdateM
     return tasks
 
 @validate_call
-def fetch_latest_versions(tasks: List[UpdateManifestTask]) -> Dict[Tuple[str, str], str]:
+def fetch_latest_versions(tasks: List[UpdateManifestTask], registry: InstanceOf[HelmRegistry]) -> Dict[Tuple[str, str], str]:
     """Fetches the latest versions for all unique charts found in tasks.
     Returns a dictionary mapping (repo_url, chart) to the latest version.
     """
@@ -119,7 +119,7 @@ def fetch_latest_versions(tasks: List[UpdateManifestTask]) -> Dict[Tuple[str, st
     latest_versions = {}
     print(f"Checking for updates for {len(unique_charts)} unique Helm charts...")
     for repo_url, chart in sorted(unique_charts):
-        latest = get_latest_version(repo_url, chart)
+        latest = get_latest_version(registry, repo_url, chart)
         if latest:
             latest_versions[(repo_url, chart)] = latest
     return latest_versions
@@ -172,22 +172,29 @@ def apply_updates(directory: str, tasks: List[UpdateManifestTask], latest_versio
     else:
         print("\nAll charts are up to date.")
 
-def main():
+def main(argv=None, session=None):
+    """CLI entry point.
+
+    ``session`` is the HTTP transport handed to the registry lookup; it exists so tests can
+    run the whole script against canned responses without touching the network.
+    """
     parser = argparse.ArgumentParser(description="Update Helm chart versions in ArgoCD manifests.")
     parser.add_argument("--dry-run", action="store_true", help="Print updates without modifying files.")
     parser.add_argument("--dir", default="applications", help="Directory containing manifests.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     yaml = YAML()
     yaml.preserve_quotes = True
     yaml.indent(mapping=2, sequence=4, offset=2)
+
+    registry = HelmRegistry(session=session)
 
     tasks = collect_tasks(args.dir, yaml)
     if not tasks:
         print("No Helm charts found to update.")
         return
 
-    latest_versions = fetch_latest_versions(tasks)
+    latest_versions = fetch_latest_versions(tasks, registry)
     apply_updates(args.dir, tasks, latest_versions, args.dry_run, yaml)
 
 if __name__ == "__main__":
