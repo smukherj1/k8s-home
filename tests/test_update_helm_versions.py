@@ -1,4 +1,4 @@
-"""End-to-end tests for scripts/update-helm-versions.py.
+"""End-to-end tests for scripts/update_helm_versions.py.
 
 Each test runs the whole script — argument parsing, manifest discovery, version lookup, YAML
 round-trip and file writes — against a throwaway manifests directory, and asserts on the

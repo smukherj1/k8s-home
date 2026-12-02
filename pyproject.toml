@@ -19,3 +19,9 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# the update script does `from lib.helm import ...`, so scripts/ must be importable
+pythonpath = ["scripts"]
+
+[tool.pyright]
+# keep editor imports of the scripts/ tree (and lib.helm) resolving the same way pytest does
+extraPaths = ["scripts"]

@@ -17,10 +17,10 @@ You can run the update script from the root of the repository:
 
 ```bash
 # Preview changes without applying them
-uv run scripts/update-helm-versions.py --dry-run
+uv run scripts/update_helm_versions.py --dry-run
 
 # Apply updates to the manifests
-uv run scripts/update-helm-versions.py
+uv run scripts/update_helm_versions.py
 ```
 
 `uv` resolves the project's dependencies from `pyproject.toml`, so no manual virtualenv is needed. Run
@@ -36,7 +36,7 @@ The script will:
 
 The update process is powered by two Python scripts. `uv` is used to manage the dependencies of these scripts.
 
-### `scripts/update-helm-versions.py`
+### `scripts/update_helm_versions.py`
 
 This is the main orchestrator script. It handles the I/O, manifest manipulation, and queries the latest version of Helm charts.
 

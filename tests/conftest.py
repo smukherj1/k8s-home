@@ -9,20 +9,12 @@ A few tests run the script as a real subprocess instead, for the paths that need
 all, so the CLI entry point and its exit codes are covered too.
 """
 
-import importlib.util
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS_DIR = REPO_ROOT / "scripts"
-SCRIPT = SCRIPTS_DIR / "update-helm-versions.py"
-
-# the script does `from lib.helm import ...`, which needs its own directory importable
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
+import update_helm_versions
 
 
 class Result:
@@ -42,12 +34,13 @@ class Result:
 
 
 @pytest.fixture(scope="session")
-def script_module():
-    """Imports the hyphenated script file as a module."""
-    spec = importlib.util.spec_from_file_location("update_helm_versions", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def script_path(pytestconfig):
+    """Location of the script under test, derived from pytest's rootdir.
+
+    ``pytestconfig.rootpath`` comes from pytest's own config discovery (the directory holding
+    pyproject.toml), so no assumption is made about where this test file lives.
+    """
+    return pytestconfig.rootpath / "scripts" / "update_helm_versions.py"
 
 
 @pytest.fixture
@@ -59,7 +52,7 @@ def manifests(tmp_path):
 
 
 @pytest.fixture
-def run_script(script_module, tmp_path, manifests, capsys, monkeypatch):
+def run_script(tmp_path, manifests, capsys, monkeypatch):
     """Runs the script in-process; ``rules`` is the canned HTTP response list.
 
     The working directory is switched to the test's temp dir, so a run with no ``--dir``
@@ -75,7 +68,7 @@ def run_script(script_module, tmp_path, manifests, capsys, monkeypatch):
         monkeypatch.chdir(cwd or tmp_path)
 
         session = FakeSession(rules)
-        script_module.main(list(cli_args), session=session)
+        update_helm_versions.main(list(cli_args), session=session)
 
         out, err = capsys.readouterr()
         assert "Traceback" not in err, f"script crashed:\n{out}{err}"
@@ -86,12 +79,12 @@ def run_script(script_module, tmp_path, manifests, capsys, monkeypatch):
 
 
 @pytest.fixture
-def run_cli():
+def run_cli(script_path):
     """Runs the script as a real subprocess, for paths that make no HTTP calls."""
 
     def _run(*args, cwd=None):
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
+            [sys.executable, str(script_path), *args],
             capture_output=True,
             text=True,
             cwd=str(cwd) if cwd else None,
