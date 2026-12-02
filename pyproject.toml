@@ -19,6 +19,9 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# only test_*.py holds tests; conftest.py and the helper modules (fake_http, helm_manifests)
+# are support code that pytest imports but never collects.
+python_files = ["test_*.py"]
 # the update script does `from lib.helm import ...`, so scripts/ must be importable
 pythonpath = ["scripts"]
 

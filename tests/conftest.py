@@ -7,6 +7,9 @@ is the network: ``main(session=...)`` accepts the HTTP transport, and the tests 
 
 A few tests run the script as a real subprocess instead, for the paths that need no HTTP at
 all, so the CLI entry point and its exit codes are covered too.
+
+Only ``test_*.py`` holds tests (enforced by ``python_files`` in pyproject.toml); this file,
+``fake_http.py`` and ``helm_manifests.py`` are support code that the tests import.
 """
 
 import subprocess
