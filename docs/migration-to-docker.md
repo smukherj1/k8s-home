@@ -1,224 +1,200 @@
 # Migrating from K3s to Docker Compose
 
-This document proposes replacing K3s and Argo CD on the home lab machine with Docker Compose, managed from git by
-[Komodo](https://komo.do). It is an alternative to running [monitoring.md](monitoring.md) on the current cluster.
-Nothing here has been deployed. Facts about the cluster were checked on 2026-12-23.
+We will replace K3s and Argo CD on the home lab machine with Docker Compose, deployed from this repository by
+[Komodo](https://komo.do). Each app keeps its own Tailscale name, and merging to `main` still deploys. Nothing here has
+been deployed yet.
 
-## Recommendation
+## What Moves
 
-**Migrate, using Komodo, if the `homelab-minter` service can be dropped or replaced.** That service depends on
-Kubernetes itself (see [Open Questions](#open-questions)). Everything else has a direct Compose equivalent.
-
-- **Why:** there are far fewer moving parts to understand, upgrade and monitor. One machine that is switched off most
-  nights gets little from an orchestrator.
-- **GitOps stays:** a merge to `main` still deploys automatically. Drift correction is weaker than in Argo CD.
-- **Monitoring gets simpler:** two small tools replace the Prometheus stack.
-- **Not a reason:** saving memory. K3s and its supporting services use about 2.6 GB, but the machine has 54 GB free.
-
-## What Changes
-
-| Today | After | Notes |
+| App | Tailnet name | Plan |
 |---|---|---|
-| K3s | Docker Engine with Compose | No more stepping through Kubernetes minor versions |
-| Argo CD | Komodo | See [GitOps with Komodo](#gitops-with-komodo) |
-| Helm charts and values | One `compose.yaml` per app | |
-| Tailscale operator | A Tailscale container per app | Keeps one tailnet name per app |
-| CloudNativePG | A plain Postgres container | Backups become our job, though none are automated today |
-| `local-path` volumes | Directories under `/srv` | Easy to find and back up |
-| Headlamp | Komodo UI | Removed |
-| `admin-minter` | Nothing | Removed, since it only issues Kubernetes tokens |
-| `homelab-minter` | **Undecided** | Blocks removing K3s |
-| `update_helm_versions.py` | [Renovate](https://github.com/renovatebot/renovate) | Opens pull requests for new image versions |
+| Immich, with its database and Valkey | `immich` | Migrate the data; same versions |
+| Jellyfin | `jellyfin` | Migrate the config; media stays where it is |
+| Pi-hole | `pihole` | Start fresh; it has no stored data today |
+| Komodo | `komodo` | New; replaces Argo CD and Headlamp |
+| Beszel | `beszel` | New; machine and container monitoring |
 
-Immich, Jellyfin and Pi-hole move across. [Hermes](hermes/overview.md) already runs outside the cluster, so it keeps
-working, but its Kubernetes and chart-upgrade instructions need rewriting.
+These go away with K3s:
 
-### What We Gain
+- Argo CD, Headlamp, CloudNativePG and the Tailscale operator
+- `homelab-minter` and `admin-minter`, which are no longer needed without Headlamp
+- `applications/archived/`, `monitoring/` and `redpanda/`
 
-- **Clean restarts.** Every shutdown currently leaves dead pods behind, and 1,794 of the 1,822 pods are leftovers.
-  Docker restarts the same containers at boot.
-- **Fewer components.** Argo CD, the CloudNativePG and Tailscale operators, CoreDNS and Headlamp all go.
-- **Simpler debugging.** An app is one file, its data is one directory, and `docker compose logs` shows what happened.
+[Hermes](hermes/overview.md) runs on the host and isn't affected, apart from its Kubernetes instructions.
 
-### What We Lose
-
-- **Full drift correction.** Argo CD reverts any manual change to the cluster. Komodo compares its configuration and
-  the Compose files with what it last deployed, so it can miss a container that was changed by hand.
-- **A self-managed deployer.** Argo CD upgrades itself from git. Komodo is started and upgraded by hand.
-- **Kubernetes features and practice.** This includes workload identity, and the experience of running a cluster.
-
-## Komodo or Portainer
-
-| | Komodo | Portainer |
-|---|---|---|
-| License | Open source, no server limit | Community Edition is open source; Business Edition is closed, free for 3 nodes |
-| App definitions in git | Compose files **and** the list of apps | Compose files; the list of apps lives in Portainer |
-| Direction | Focused on Docker | 3.0 is built around Kubernetes; Community Edition [stays on 2.x](https://itsfoss.com/news/portainer-community-edition-freeze/) |
-| Alerts to ntfy | Built in | Not checked |
-
-Komodo fits better because its
-[Resource Sync](https://github.com/moghtech/komodo/blob/main/docsite/docs/automate/sync-resources.md) works like the
-Argo CD app-of-apps in `applications/`: adding an app means adding a file to git. Portainer's investment is also moving
-away from plain Docker.
-
-If Komodo disappoints, the Compose files work without it. The fallback is a systemd timer that runs `git pull` and
-`docker compose up -d`.
-
-## GitOps with Komodo
-
-Komodo has two parts: **Core** (the UI and its database, run with Compose) and **Periphery** (an agent on the host, for
-which Komodo recommends a systemd service). The files live in this repository:
+## Folder Structure
 
 ```text
 stacks/
-  komodo/       # Core and its database, started by hand
-  sync/         # Komodo resources: server, stacks, schedules, alerts
-  immich/compose.yaml
-  jellyfin/compose.yaml
-  pihole/compose.yaml
-  beszel/compose.yaml
+  common/tailscale.yaml     # The Tailscale container, shared by every app
+  sync/                     # Komodo resources: server, stacks, schedule, alerts
+  komodo/                   # Started by hand; every other stack is deployed by Komodo
+  immich/
+    compose.yaml
+    tailscale/serve.json    # HTTPS on the tailnet name to the app's web port
+  jellyfin/                 # Same two files as Immich
+  pihole/
+  beszel/
 ```
 
-### Deploying on Merge
+Data lives outside git in `/srv/<app>/`, with one directory per volume. Tailscale's state is in `/srv/<app>/tailscale`.
 
-GitHub webhooks can't reach Komodo, because it is only available on the tailnet. Komodo polls instead, much like Argo CD
-does today. A scheduled procedure runs the sync every five minutes:
+## Common Setup
 
-```toml
-[[stack]]
-name = "pihole"
-deploy = true
-[stack.config]
-server = "homelab"
-repo = "smukherj1/k8s-home"
-run_directory = "stacks/pihole"
-file_paths = ["compose.yaml"]
-environment = """
-PIHOLE_PASSWORD = [[PIHOLE_PASSWORD]]
-TS_AUTHKEY = [[TS_AUTHKEY]]
-"""
+The Tailscale container is the only shared piece. Apps pull it in with Compose's `extends` instead of copying it, so a
+Tailscale upgrade is a one-line change. Everything else belongs to the app.
 
-[[procedure]]
-name = "deploy-from-git"
-[procedure.config]
-schedule = "Every 5 minutes"
-schedule_alert = false # Otherwise it notifies on every run.
-
-[[procedure.config.stage]]
-name = "Sync"
-executions = [
-  { execution.type = "RunSync", execution.params.sync = "homelab" },
-]
-```
-
-Turn on the sync's `delete` option to match Argo CD's pruning, but only after testing what it does to the containers of
-a removed app.
-
-### Secrets
-
-Today's secrets are created by hand with `kubectl` and are not in git. The equivalent is Komodo's secret variables,
-which are encrypted in its database and referenced as `[[NAME]]`. Only a handful are needed: the Immich database
-password, the Pi-hole password, the Tailscale key and the notification URLs.
-
-Back up Komodo's `/config/keys` directory too. Its database backups can't be restored without the encryption key.
-
-## Networking
-
-Each app gets a [Tailscale container](https://tailscale.com/kb/1282/docker) and shares its network. This matches today's
-setup, where every app is its own tailnet device, and needs no ports open on the host. For example, Pi-hole:
+`stacks/common/tailscale.yaml`:
 
 ```yaml
 services:
   tailscale:
     image: tailscale/tailscale:v1.106.7
-    hostname: pihole
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY}
-      TS_EXTRA_ARGS: --advertise-tags=tag:container
+      TS_AUTH_ONCE: "true"
       TS_STATE_DIR: /var/lib/tailscale
-      TS_USERSPACE: "false"
-      TS_SERVE_CONFIG: /config/serve.json # HTTPS on 443 to the web UI on port 80.
+      TS_SERVE_CONFIG: /config/serve.json
+    restart: unless-stopped
+```
+
+A typical app, `stacks/jellyfin/compose.yaml`:
+
+```yaml
+name: jellyfin
+services:
+  tailscale:
+    extends:
+      file: ../common/tailscale.yaml
+      service: tailscale
+    hostname: jellyfin # The tailnet name.
     volumes:
-      - /srv/pihole/tailscale:/var/lib/tailscale
+      - /srv/jellyfin/tailscale:/var/lib/tailscale
       - ./tailscale:/config:ro
+
+  jellyfin:
+    image: jellyfin/jellyfin:12.4
+    devices:
+      - /dev/dri:/dev/dri # Video transcoding.
+    volumes:
+      - /srv/jellyfin/config:/config
+      - /srv/jellyfin/cache:/cache
+      - /home/suvanjan/jellyfin/media:/media:ro
+    restart: unless-stopped
+```
+
+Its `tailscale/serve.json`. Other apps change only the `Proxy` address:
+
+```json
+{
+  "TCP": { "443": { "HTTPS": true } },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": { "/": { "Proxy": "http://jellyfin:8096" } }
+    }
+  }
+}
+```
+
+Conventions for every app:
+
+- Pin image versions. [Renovate](https://github.com/renovatebot/renovate) opens the upgrade pull requests, replacing
+  `update_helm_versions.py`.
+- Use `restart: unless-stopped`, so apps return after the nightly shutdown.
+- Don't publish ports on the host. Containers in an app reach each other by service name on its private network.
+
+## App-Specific Settings
+
+| App | Proxy target | Differences from the common setup |
+|---|---|---|
+| Jellyfin | `jellyfin:8096` | `/dev/dri` and the media directory |
+| Immich | `immich-server:2283` | Four app containers; `stop_grace_period: 60s` on Postgres |
+| Pi-hole | `127.0.0.1:80` | Shares Tailscale's network, because it also serves DNS |
+| Beszel | `beszel:8090` | Its agent uses the host network and reaches the hub over a shared Unix socket |
+| Komodo | `core:9120` | Also publishes `127.0.0.1:9120` for its host agent; secrets come from a local `.env` |
+
+**Pi-hole** needs TCP and UDP port 53, which the HTTPS proxy can't carry. It joins the Tailscale container's network
+directly, which also lets it see real client addresses. These are the additions to the common shape:
+
+```yaml
+services:
+  tailscale:
+    environment:
+      TS_USERSPACE: "false"
     devices:
       - /dev/net/tun:/dev/net/tun
     cap_add:
       - NET_ADMIN
-    restart: unless-stopped
 
   pihole:
-    image: pihole/pihole:2026.11.0
     network_mode: service:tailscale
     depends_on:
       - tailscale
-    environment:
-      FTLCONF_webserver_api_password: ${PIHOLE_PASSWORD}
-      FTLCONF_dns_upstreams: 8.8.8.8;8.8.4.4
-      FTLCONF_dns_listeningMode: all
-    volumes:
-      - /srv/pihole/etc:/etc/pihole
-    restart: unless-stopped
 ```
 
-- Add `tag:container` to `tagOwners` in [`tailscale/policy.hujson`](../tailscale/policy.hujson).
-- To keep a name such as `immich`, remove the old device from the tailnet before starting the new one. Otherwise
-  Tailscale adds a suffix.
-- Pi-hole goes from two DNS addresses (TCP and UDP) to one new address. Update it wherever clients or the tailnet DNS
-  settings point at the old ones.
-- [Tailscale Services](https://tailscale.com/docs/features/tailscale-services) would avoid the extra containers, but its
-  standard endpoints are TCP-only and Pi-hole needs UDP.
+Its upstream DNS servers and listening mode stay as they are today, and its data goes in `/srv/pihole/etc`.
 
-## Monitoring
+**Immich** starts from the
+[v2.2.1 Compose file](https://github.com/immich-app/immich/blob/v2.2.1/docker/docker-compose.yml), without its published
+port and with these changes:
 
-**Yes, this makes monitoring simpler.** Most of kube-prometheus-stack exists to watch Kubernetes. Without a cluster, two
-small tools cover the same needs:
+- Postgres image `ghcr.io/immich-app/postgres:17-vectorchord0.4.3-pgvector0.8.0`, to match the current database.
+- Database `app` and user `postgres`, as today.
+- Data in `/srv/immich/library` and `/srv/immich/postgres`.
 
-| Need | On K3s | On Docker |
-|---|---|---|
-| App down or unhealthy | kube-state-metrics, Prometheus, Alertmanager | Komodo |
-| CPU, memory, disk | node-exporter, Prometheus, Alertmanager | Komodo or Beszel |
-| Temperatures, disk health | Custom rules, smartctl-exporter | [Beszel](https://beszel.dev) |
-| Graphs | Grafana | Beszel |
-| Phone notifications | Alertmanager to ntfy | Komodo and Beszel to ntfy |
-| Logs | None (Loki was removed) | `docker compose logs` or the Komodo UI |
+## Tailscale
 
-Send resource alerts from Beszel only, to avoid duplicates. The trade-off is flexibility: there is no PromQL, and fewer
-ready-made rules.
+- Add `"tag:container": ["autogroup:admin"]` to `tagOwners` in [`policy.hujson`](../tailscale/policy.hujson).
+- Create one reusable auth key with that tag for all apps. It is only used when an app first joins the tailnet, so its
+  expiry doesn't affect running apps.
+- Remove an app's old device before starting the new one, or Tailscale adds a suffix to the name.
+- Pi-hole's web UI moves from `pihole-web` to `pihole`. Its two DNS addresses become one new address, so update the
+  tailnet DNS settings and any clients that use the old ones.
 
-Simpler monitoring alone doesn't justify the migration. Beszel could also watch this machine while it runs K3s, but it
-would not see the individual containers, because K3s doesn't use Docker.
+## Deploying with Komodo
 
-### Detecting an Unexpected Outage
+Komodo Core runs in `stacks/komodo`. Its agent, Periphery, runs on the host under systemd. Each app has an entry in
+`stacks/sync/`:
 
-Both tools run on the machine they watch, so a [healthchecks.io](https://healthchecks.io) check is still needed. The
-nightly shutdown is intentional and must not raise an alert:
+```toml
+[[stack]]
+name = "jellyfin"
+deploy = true
+[stack.config]
+server = "homelab"
+repo = "smukherj1/k8s-home"
+run_directory = "stacks/jellyfin"
+file_paths = ["compose.yaml"]
+# Redeploy when these change too, not only compose.yaml.
+config_files = [
+  { path = "../common/tailscale.yaml", requires = "Redeploy" },
+  { path = "tailscale/serve.json", requires = "Redeploy" },
+]
+environment = """
+TS_AUTHKEY = [[TS_AUTHKEY]]
+"""
+```
 
-1. Beszel's [heartbeat](https://beszel.dev/guide/heartbeat) pings the check while the machine is up.
-2. On a clean shutdown, a systemd unit pauses the check through the healthchecks.io API.
-3. The first ping after boot resumes it.
+- Komodo polls GitHub, since webhooks can't reach the tailnet. A scheduled procedure runs the sync every 5 minutes, and
+  `KOMODO_RESOURCE_POLL_INTERVAL="5-min"` on Core replaces the hourly default. A merge deploys within about 10 minutes.
+- Secrets are Komodo variables, written as `[[NAME]]`: the Tailscale key, and the Pi-hole and Immich database passwords.
+- Move Komodo's nightly jobs to about 20:00 UTC. The machine is usually off from 03:00 to 12:00 UTC.
 
-A power cut or crash skips step 2, so it still alerts. The unit must run after Docker stops, because a late ping would
-resume the check, and before the network goes down. Ordering it `After=network-online.target` and
-`Before=docker.service` does this, since systemd reverses the order at shutdown.
+## Monitoring and Backups
 
-This can't detect a machine that fails to come back after a clean shutdown. The same approach works on K3s.
+- **Beszel** alerts on CPU, memory, disk, temperature and disk health. **Komodo** alerts on failed deploys and stopped
+  containers. Both send to ntfy.
+- **[healthchecks.io](https://healthchecks.io)** alerts if the machine goes down unexpectedly. Beszel's
+  [heartbeat](https://beszel.dev/guide/heartbeat) pings it, and a systemd unit pauses the check on a clean shutdown.
+- **[restic](https://restic.net)** makes a daily off-machine copy of an Immich database dump, the photo library,
+  Jellyfin's config, and Komodo's database backup and `/config/keys`.
 
-### Nightly Shutdown
+## Migration Steps
 
-- The machine is usually off between about 03:00 and 12:00 UTC. Komodo's default jobs run at 01:00 (database backup) and
-  03:00 (image updates), so move them to a time when it is on, such as 20:00 UTC.
-- Docker gives containers 10 seconds to stop by default. Set `stop_grace_period: 60s` for Postgres and
-  `"shutdown-timeout": 60` in `/etc/docker/daemon.json`.
+K3s and Docker can run side by side, so apps move one at a time and K3s stays until the end.
 
-## Migration Plan
-
-Docker and K3s can run side by side, so apps move one at a time. Keep K3s installed until the end so that each step can
-be undone.
-
-> **Data loss warning:** all three persistent volumes use the `Delete` reclaim policy. Removing an app from
-> `applications/` makes Argo CD prune it, which **deletes its data, including the Immich photo library**.
-> `k3s-uninstall.sh` also deletes everything under `/var/lib/rancher`. Finish step 1 before anything else.
+> **Data loss warning:** all three volumes are set to `Delete`. Removing an app from `applications/` **deletes its data,
+> including the Immich photo library**. Uninstalling K3s deletes everything under `/var/lib/rancher`. Do step 1 first.
 
 ### 1. Protect the Data
 
@@ -230,84 +206,60 @@ be undone.
    kubectl get pv
    ```
 
-1. Copy the Immich library, an Immich database dump and the Jellyfin config to **another machine or disk**. This machine
-   has only one disk.
+1. Copy the Immich library, a database dump and the Jellyfin config to another machine or disk. This machine has only
+   one disk.
 
-### 2. Try Komodo
+### 2. Set Up Docker, Komodo and Beszel
 
-1. Install Docker Engine, then Komodo Core and Periphery. Confirm that the K3s apps still work afterwards, since both
-   manage firewall rules.
-1. Deploy Beszel through git as a test app.
-1. Check the behavior this proposal relies on: a merge deploys within about five minutes, a bad Compose file raises an
-   alert, a removed app is handled as expected, and everything returns after a night switched off.
-
-**Stop here if Komodo doesn't feel better than Argo CD.** Nothing has been migrated yet.
+1. Install Docker Engine 29 or later. Older versions may not restart Pi-hole after a reboot, because of a
+   [startup-order bug](https://github.com/moby/moby/issues/50326). Set `"shutdown-timeout": 60` in
+   `/etc/docker/daemon.json`.
+1. Start Komodo, then deploy Beszel through git.
+1. Check that the K3s apps still work, a merge deploys, a change to `common/tailscale.yaml` redeploys, a broken Compose
+   file raises an alert, and everything returns after a night switched off.
 
 ### 3. Move Pi-hole and Jellyfin
 
-- **Pi-hole** has no stored data in K3s today, so it starts fresh. Copy the blocklist URLs from
-  `applications/pihole/helm/values.yml`.
-- **Jellyfin** needs its config volume copied to `/srv/jellyfin/config` while it is stopped. Media stays in
-  `/home/suvanjan/jellyfin/media`. Pass through `/dev/dri` for video transcoding.
+For each app, turn off automatic sync in Argo CD, on the parent `applications` app first. Stop the old app and delete
+its Tailscale ingress or services, then start the new stack.
+
+- **Pi-hole:** add the two blocklists from `applications/pihole/helm/values.yml` in the web UI, then update the DNS
+  settings.
+- **Jellyfin:** copy its config volume to `/srv/jellyfin/config` while it is stopped.
 
 ### 4. Move Immich
 
-Don't combine this with an upgrade. Immich runs v2.2.1 and the latest is v4.0.1, so move first and upgrade later. Start
-from the [v2.2.1 Compose file](https://github.com/immich-app/immich/blob/v2.2.1/docker/docker-compose.yml), with these
-changes:
+Upgrade Immich later, not as part of the move.
 
-- Use the image `ghcr.io/immich-app/postgres:17-vectorchord0.4.3-pgvector0.8.0`. The file's default is Postgres 14, but
-  the current database is Postgres 17 with exactly these extension versions.
-- Set the database name to `app` and the user to `postgres`, as today.
-
-1. Turn off automatic sync in Argo CD, on the parent `applications` app first and then `immich`. Otherwise Argo CD
-   restarts whatever is stopped.
-1. Stop Immich, leaving its database running:
+1. Turn off automatic sync for `immich` as above, then stop Immich but leave its database running:
 
    ```shell
    kubectl -n immich scale deploy/immich-server deploy/immich-machine-learning --replicas=0
    ```
 
-1. Dump the database (about 220 MB):
+1. Dump the database:
 
    ```shell
    kubectl -n immich exec immich-db-cluster-1 -c postgres -- \
      pg_dump --username=postgres --no-owner app | gzip > immich.sql.gz
    ```
 
-1. Copy the library (28 GB) to `/srv/immich/library`. There is room to copy rather than move, which keeps the original
-   for rollback.
+1. Copy the library (28 GB) to `/srv/immich/library`. Keep the original for rollback.
 1. Start only the new database and restore the dump, following
-   [Immich's restore instructions](https://docs.immich.app/administration/backup-and-restore) for the `search_path`
-   adjustment. Then start the rest.
-1. Compare photo and user counts, open some old photos, and test a phone upload and a search.
+   [Immich's instructions](https://docs.immich.app/administration/backup-and-restore). Then delete the old Tailscale
+   ingress and start the rest.
+1. Compare photo and user counts, open some old photos, and test an upload and a search.
 
-To roll back, stop the Compose stack and turn sync back on. Photos uploaded since the move would need to be uploaded
-again.
+To roll back, stop the new stack and turn Argo CD sync back on. Photos uploaded since the move must be uploaded again.
 
 ### 5. Remove K3s
 
-Wait at least two weeks, with a tested Immich restore from backup, and settle `homelab-minter` first.
+Wait at least two weeks, and test restoring Immich from a backup first.
 
-1. Copy anything still needed out of the cluster, including secrets in the unused `keycloak`, `expenses` and
-   `cert-manager` namespaces.
+1. Copy out any secrets still needed from the unused `keycloak`, `expenses` and `cert-manager` namespaces.
 1. Run `/usr/local/bin/k3s-uninstall.sh`.
-1. Remove `applications/`, `monitoring/`, `redpanda/` and the Helm update script. Rewrite `bootstrap.md` and
-   `upgrade.md`, and update the Hermes instructions.
-
-## Backups
-
-There is no automated backup of Immich's database in this repository today, and that gap matters more than the choice of
-platform. As part of the move, schedule a daily `pg_dump` and copy it, the photo library and Komodo's keys off the
-machine with a tool such as [restic](https://restic.net).
-
-## Open Questions
-
-1. **Is `homelab-minter` still used?** It hands out tokens signed by the cluster, which Google Cloud trusts through
-   workload identity. Docker has nothing equivalent. The options are:
-   - drop it, if nothing uses it;
-   - run a small OIDC issuer and register that with Google Cloud instead;
-   - use a Google service account key, which is simple but is a long-lived secret;
-   - keep K3s only for this, which defeats the purpose.
-1. **Is running Kubernetes a goal in itself?** If the lab is partly for practice, that may outweigh the simplicity.
-1. **Where should off-machine backups go?**
+1. Remove the Google Cloud workload identity provider that trusted this cluster, and the old `tag:k8s` entries from the
+   Tailscale policy.
+1. Delete `applications/`, `monitoring/`, `redpanda/`, and the Helm update script and its tests.
+1. Rewrite `bootstrap.md` and `upgrade.md`, update the Hermes instructions, and delete `monitoring.md` and
+   `k8s-manifests.md`.
