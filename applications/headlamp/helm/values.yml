@@ -1,5 +1,12 @@
 # https://artifacthub.io/packages/helm/headlamp/headlamp
 
+# Chart 0.47.0 changed the default to null, which renders no
+# ClusterRoleBinding. Argo CD renders the chart, so without this the
+# headlamp ServiceAccount loses cluster-admin access (and Argo would
+# prune the existing binding).
+clusterRoleBinding:
+  create: true
+
 # config:
 #   oidc:
 #     secret:
